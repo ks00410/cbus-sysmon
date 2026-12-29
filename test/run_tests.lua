@@ -10,6 +10,8 @@ io.open = function(path, mode)
   if path == "/proc/loadavg" then return f("3.20 3.21 3.13 2/140 900") end
   if path == "/proc/meminfo" then return f("MemTotal: 248000 kB\nMemFree: 60000 kB\nMemAvailable: 175000 kB\nBuffers: 1000 kB\nCached: 90000 kB\n") end
   if path == "/proc/stat" then return f(string.format("cpu  %d 0 %d %d %d 0 0\ncpu0 1 1 1 1\ncpu1 1 1 1 1\nctxt 5000\nprocesses %d\nprocs_running 3\nprocs_blocked 0\n", 1000 + t * 150, 200 + t * 20, 5000 + t * 30, 10, 900 + t * 60)) end
+  if path == "/proc/net/tcp" then return f("  sl  local_address rem_address   st\n   0: 7801A8C0:0050 6401A8C0:C350 01 00000000:00000000\n   1: 7801A8C0:0050 6401A8C0:C351 01 00000000:00000000\n   2: 7801A8C0:0050 6401A8C0:C352 06 00000000:00000000\n   3: 7801A8C0:1F90 0501A8C0:C353 01 00000000:00000000\n") end
+  if path == "/var/log/nginx/access.log" then return { read = function() return '192.168.1.100 - - [29/Dec/2026:20:00:00] "GET /scada-vis/trends/fetch HTTP/1.1" 200 5\n192.168.1.100 - - [29/Dec/2026:20:00:01] "POST /scada-vis/trends/fetch HTTP/1.1" 200 5\n192.168.1.5 - - [29/Dec/2026:20:00:02] "GET /apps/data/cbus-sysmon/api.lp HTTP/1.1" 200 5\n' end, seek = function() return 300 end, close = function() end } end
   if path == "/proc/uptime" then return f("12345.67 1000.0") end
   local pid, file = path:match("^/proc/(%d+)/(%a+)$")
   pid = tonumber(pid)
@@ -56,6 +58,9 @@ check(snap:find('"cpu":80', 1, true), "Sonos daemon CPU = 400 ticks in 5 s = 80 
 check(snap:find('"avail_kb":175000', 1, true), "memory available parsed")
 check(snap:find('"cores":2', 1, true), "two cores counted")
 check(stored["app:cbus-sysmon:hist"] ~= nil, "history written")
+check(snap:find('"ip":"192.168.1.100"', 1, true) and snap:find('"est":2', 1, true), "web clients: 192.168.1.100 has 2 open connections to port 80 (address decoded from little-endian hex)")
+check(snap:find('"wait":1', 1, true), "web clients: one TIME_WAIT counted as churn")
+check(snap:find("scada-vis/trends/fetch", 1, true), "access log tail grouped by client and path")
 check(snap:find('"forks_per_s":12', 1, true), "fork rate = 60 new processes in 5 s = 12 per second")
 check(snap:find("event.lua", 1, true), "a process that appeared after the first sample is listed under new processes")
 print(pass .. " passed, 0 failed")

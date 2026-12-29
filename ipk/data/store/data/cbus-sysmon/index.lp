@@ -48,6 +48,16 @@
     <table id="mem"><thead><tr><th>Process</th><th>PID</th><th class="n">Memory</th></tr></thead><tbody></tbody></table>
   </section>
   <section class="card">
+    <h2>Who is calling the web server (connections by client address)</h2>
+    <table id="webc"><thead><tr><th>Client</th><th class="n">Open now</th><th class="n">Just closed (churn)</th></tr></thead><tbody></tbody></table>
+    <p class="dim" id="webc-note"></p>
+  </section>
+  <section class="card">
+    <h2>Busiest requests in the web access log (last minute of log, grouped by client and path)</h2>
+    <table id="webr"><thead><tr><th>Client and path</th><th class="n">Requests</th></tr></thead><tbody></tbody></table>
+    <p class="dim" id="webr-note"></p>
+  </section>
+  <section class="card">
     <h2>New processes seen (newest last; a fast scan runs when 5 or more start per second)</h2>
     <table id="recent"><thead><tr><th>Time</th><th>PID</th><th>Process</th></tr></thead><tbody></tbody></table>
   </section>
@@ -94,6 +104,14 @@
       h += '<tr><td>' + esc(e.t) + '</td><td class="n">' + (e.load == null ? '-' : e.load) + '</td><td class="n">' + (e.busy == null ? '-' : e.busy) + '</td><td class="n">' + (e.forks == null ? '-' : e.forks) + '</td><td>' + esc(e.top) + '</td><td class="n">' + (e.free_mb == null ? '-' : e.free_mb) + '</td></tr>';
     });
     $('#hist tbody').html(h);
+    var wc = '';
+    (s.web_clients || []).forEach(function (w) { wc += '<tr><td>' + esc(w.ip) + '</td><td class="n">' + w.est + '</td><td class="n">' + w.wait + '</td></tr>'; });
+    $('#webc tbody').html(wc || '<tr><td colspan="3" class="dim">none</td></tr>');
+    $('#webc-note').text(s.web_clients_err || 'An address with many open connections is a browser or app holding the dashboard open (each page opens a live socket).');
+    var wr = '', q = s.web_requests || {};
+    (q.list || []).forEach(function (w) { wr += '<tr><td>' + esc(w.who) + '</td><td class="n">' + w.n + '</td></tr>'; });
+    $('#webr tbody').html(wr || '<tr><td colspan="2" class="dim">none</td></tr>');
+    $('#webr-note').text(q.err ? q.err : (q.path ? ('Read from ' + q.path + ' at ' + q.at + ' (' + q.total + ' requests in the tail).') : 'The access log is read once a minute.'));
     var rr = '';
     (s.recent || []).slice(-25).forEach(function (p) { rr += '<tr><td>' + esc(p.t) + '</td><td>' + p.pid + '</td><td>' + esc(p.cmd || p.name) + '</td></tr>'; });
     $('#recent tbody').html(rr || '<tr><td colspan="3" class="dim">none yet</td></tr>');

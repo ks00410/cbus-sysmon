@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   FILE:    daemon.lua   (package cbus-sysmon, store/daemon/cbus-sysmon/daemon.lua)
-  VERSION: 0.2.0 (2026-12-29)
+  VERSION: 0.3.0 (2026-12-29)
   PURPOSE: Read-only system monitor for the 5500AC2. Every 5 seconds it reads /proc (load average, memory, every process's own
            CPU time and memory) and writes a JSON snapshot to the storage key "app:cbus-sysmon:snap". Every 60 seconds it appends
            the busiest processes to a rolling history (storage key "app:cbus-sysmon:hist", the last 120 minutes).
@@ -12,6 +12,10 @@
            daemon, the page says so instead of showing an empty table.
   LOG:     lines start with "CBUS-SYSMON". One line at start, one line if /proc cannot be read.
   CHANGELOG:
+    v0.3.0 (2026-12-29): WHO IS CALLING THE WEB SERVER. Reads /proc/net/tcp and counts connections to the controller's web ports (80, 443,
+                         and 8080 when open) by remote address (established, and short-lived TIME_WAIT which shows request churn). Looks for a
+                         web access log (several usual paths), reads the tail and groups the last requests by path, so the page can say
+                         which dashboard page, API or script is behind an nginx spike. Says plainly when no log can be read.
     v0.2.0 (2026-12-29): forks per minute (the exact /proc/stat 'processes' counter, so short-lived processes are counted even when no
                          sample sees them); the busiest and the newest process names carry the full command line; a short fast scan (every
                          second) runs while the fork rate is high, to name processes that start and exit between the 5 s samples.
@@ -157,6 +161,69 @@ local function note_new(snapshot)
     end
 end
 
+-- ----- who is calling the web server -------------------------------------------------------------------------------
+local WEB_PORTS = { [80] = true, [443] = true, [8080] = true }
+local function hex_ip(h)            -- /proc/net/tcp stores the address as little-endian hex
+    local a, b, c, d = h:match("^(%x%x)(%x%x)(%x%x)(%x%x)$")
+    if not a then return h end
+    return tonumber(d, 16) .. "." .. tonumber(c, 16) .. "." .. tonumber(b, 16) .. "." .. tonumber(a, 16)
+end
+local function web_clients()
+    local s = slurp("/proc/net/tcp")
+    if not s then return nil, "cannot read /proc/net/tcp" end
+    local by = {}
+    for lip, lport, rip, st in s:gmatch("%d+: (%x+):(%x+) (%x+):%x+ (%x%x)") do
+        local port = tonumber(lport, 16)
+        if WEB_PORTS[port] then
+            local ip = hex_ip(rip:sub(1, 8))
+            if ip ~= "0.0.0.0" then
+                local e = by[ip]; if not e then e = { ip = ip, est = 0, wait = 0 }; by[ip] = e end
+                if st == "01" then e.est = e.est + 1 elseif st == "06" then e.wait = e.wait + 1 end
+            end
+        end
+    end
+    local out = {}
+    for _, e in pairs(by) do out[#out + 1] = e end
+    table.sort(out, function(a, b) if a.est + a.wait ~= b.est + b.wait then return a.est + a.wait > b.est + b.wait end return a.ip < b.ip end)
+    while #out > 10 do table.remove(out) end
+    return out
+end
+
+local LOG_PATHS = { "/var/log/nginx/access.log", "/var/log/nginx/access_log", "/tmp/nginx/access.log", "/var/log/access.log",
+                    "/var/log/lighttpd/access.log", "/tmp/access.log", "/www/logs/access.log", "/var/log/nginx.log" }
+local access_path, access_probe
+local function find_access_log()
+    local tried = {}
+    for _, p in ipairs(LOG_PATHS) do
+        local f = io.open(p, "r")
+        if f then f:close(); return p, tried end
+        tried[#tried + 1] = p
+    end
+    return nil, tried
+end
+local function web_requests()
+    if access_path == nil and access_probe == nil then
+        access_path, access_probe = find_access_log()
+    end
+    if not access_path then return nil, "no web access log found (tried " .. #access_probe .. " usual paths)" end
+    local f = io.open(access_path, "r")
+    if not f then return nil, "cannot open " .. access_path end
+    local size = f:seek("end") or 0
+    f:seek("set", math.max(0, size - 65536))
+    local text = f:read("*a") or ""; f:close()
+    local by, total = {}, 0
+    for ip, req in text:gmatch('([%d%.]+) %- [^\n]-"%u+ ([^ "]+)') do
+        local path = req:gsub("%?.*$", ""):gsub("/%d+", "/#")
+        local key = ip .. "  " .. path:sub(1, 60)
+        by[key] = (by[key] or 0) + 1; total = total + 1
+    end
+    local out = {}
+    for k, n in pairs(by) do out[#out + 1] = { who = k, n = n } end
+    table.sort(out, function(a, b) return a.n > b.n end)
+    while #out > 12 do table.remove(out) end
+    return out, nil, access_path, total
+end
+
 -- ----- main loop -------------------------------------------------------------------------------------------------
 local PAGE_KB = 4
 local first_probes = probes()
@@ -168,6 +235,7 @@ if not ok_any then say("WARN: /proc cannot be read from a daemon on this firmwar
 local prev, prev_cpu, prev_t = read_all(), cpu_total(), socket.gettime()
 for pid in pairs(prev.procs) do seen_pids[pid] = true end
 local fast_until = 0
+local next_web, last_reqs = 0, nil
 local next_hist, hist = 0, {}
 do
     local raw = get("hist")
@@ -218,10 +286,17 @@ while true do
                     system = math.floor((cpu.system - prev_cpu.system) / d * 1000 + 0.5) / 10, cores = cpu.cores }
     end
 
-    local snap = { version = "0.2.0", time = os.date("%Y-%m-%d %H:%M:%S"), uptime = (slurp("/proc/uptime") or ""):match("^(%S+)"),
+    local snap = { version = "0.3.0", time = os.date("%Y-%m-%d %H:%M:%S"), uptime = (slurp("/proc/uptime") or ""):match("^(%S+)"),
                    load = loadavg(), mem = meminfo(), cpu = cpu_pct, nproc = #rows, top = top, topmem = topmem,
                    pid_scan = cur.pid_scan, probes = first_probes, ok = ok_any,
                    forks_per_s = fork_rate, running = cpu and cpu.running, blocked = cpu and cpu.blocked, recent = recent }
+    snap.web_clients, snap.web_clients_err = web_clients()
+    if now >= (next_web or 0) then
+        next_web = now + 60
+        local reqs, why, path, total = web_requests()
+        last_reqs = { list = reqs, err = why, path = path, total = total, at = os.date("%H:%M:%S") }
+    end
+    snap.web_requests = last_reqs
     if okj then put("snap", json.encode(snap)) end
 
     if now >= next_hist then
