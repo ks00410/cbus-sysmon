@@ -37,6 +37,7 @@
     <div class="tile"><b id="t-iow">-</b><span>waiting on disk / network (IO wait)</span></div>
     <div class="tile"><b id="t-mem">-</b><span>memory available</span></div>
     <div class="tile"><b id="t-proc">-</b><span>processes</span></div>
+    <div class="tile"><b id="t-fork">-</b><span>new processes per second</span></div>
   </div></section>
   <section class="card">
     <h2>Busiest processes (100 % = one core)</h2>
@@ -47,8 +48,12 @@
     <table id="mem"><thead><tr><th>Process</th><th>PID</th><th class="n">Memory</th></tr></thead><tbody></tbody></table>
   </section>
   <section class="card">
+    <h2>New processes seen (newest last; a fast scan runs when 5 or more start per second)</h2>
+    <table id="recent"><thead><tr><th>Time</th><th>PID</th><th>Process</th></tr></thead><tbody></tbody></table>
+  </section>
+  <section class="card">
     <h2>Last two hours, one line per minute</h2>
-    <table id="hist"><thead><tr><th>Time</th><th class="n">Load</th><th class="n">CPU %</th><th>Busiest process</th><th class="n">Free MB</th></tr></thead><tbody></tbody></table>
+    <table id="hist"><thead><tr><th>Time</th><th class="n">Load</th><th class="n">CPU %</th><th class="n">New/s</th><th>Busiest process</th><th class="n">Free MB</th></tr></thead><tbody></tbody></table>
   </section>
   <p class="dim">Read only. The page reads what the monitor wrote from /proc every 5 seconds; it runs nothing on the controller. This page cannot name an individual Lua script: scripts that run inside one interpreter process share a line.</p>
 </div>
@@ -73,6 +78,7 @@
     var m = s.mem || {};
     $('#t-mem').text(m.avail_kb != null ? mb(m.avail_kb) + ' of ' + mb(m.total_kb) : '-');
     $('#t-proc').text(s.nproc != null ? s.nproc : '-');
+    $('#t-fork').text(s.forks_per_s != null ? s.forks_per_s : '-');
     var rows = '';
     (s.top || []).forEach(function (p) {
       var w = Math.min(100, p.cpu);
@@ -85,9 +91,12 @@
     $('#mem tbody').html(mrows);
     var h = '';
     (r.hist || []).slice().reverse().forEach(function (e) {
-      h += '<tr><td>' + esc(e.t) + '</td><td class="n">' + (e.load == null ? '-' : e.load) + '</td><td class="n">' + (e.busy == null ? '-' : e.busy) + '</td><td>' + esc(e.top) + '</td><td class="n">' + (e.free_mb == null ? '-' : e.free_mb) + '</td></tr>';
+      h += '<tr><td>' + esc(e.t) + '</td><td class="n">' + (e.load == null ? '-' : e.load) + '</td><td class="n">' + (e.busy == null ? '-' : e.busy) + '</td><td class="n">' + (e.forks == null ? '-' : e.forks) + '</td><td>' + esc(e.top) + '</td><td class="n">' + (e.free_mb == null ? '-' : e.free_mb) + '</td></tr>';
     });
     $('#hist tbody').html(h);
+    var rr = '';
+    (s.recent || []).slice(-25).forEach(function (p) { rr += '<tr><td>' + esc(p.t) + '</td><td>' + p.pid + '</td><td>' + esc(p.cmd || p.name) + '</td></tr>'; });
+    $('#recent tbody').html(rr || '<tr><td colspan="3" class="dim">none yet</td></tr>');
   }
   function poll() {
     $.ajax({ url: 'api.lp', dataType: 'json', cache: false })

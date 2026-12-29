@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   FILE:    daemon.lua   (package cbus-sysmon, store/daemon/cbus-sysmon/daemon.lua)
-  VERSION: 0.1.0 (2026-12-29)
+  VERSION: 0.2.0 (2026-12-29)
   PURPOSE: Read-only system monitor for the 5500AC2. Every 5 seconds it reads /proc (load average, memory, every process's own
            CPU time and memory) and writes a JSON snapshot to the storage key "app:cbus-sysmon:snap". Every 60 seconds it appends
            the busiest processes to a rolling history (storage key "app:cbus-sysmon:hist", the last 120 minutes).
@@ -12,6 +12,9 @@
            daemon, the page says so instead of showing an empty table.
   LOG:     lines start with "CBUS-SYSMON". One line at start, one line if /proc cannot be read.
   CHANGELOG:
+    v0.2.0 (2026-12-29): forks per minute (the exact /proc/stat 'processes' counter, so short-lived processes are counted even when no
+                         sample sees them); the busiest and the newest process names carry the full command line; a short fast scan (every
+                         second) runs while the fork rate is high, to name processes that start and exit between the 5 s samples.
     v0.1.0 (2026-12-29): Initial release.
 ================================================================================
 ]]
@@ -117,7 +120,9 @@ local function cpu_total()
     for w in line:gmatch("%d+") do f[#f + 1] = tonumber(w); t = t + tonumber(w) end
     local cores = 0
     for _ in s:gmatch("\ncpu%d+") do cores = cores + 1 end
-    return { total = t, idle = f[4] or 0, iowait = f[5] or 0, user = f[1] or 0, system = f[3] or 0, cores = cores }
+    return { total = t, idle = f[4] or 0, iowait = f[5] or 0, user = f[1] or 0, system = f[3] or 0, cores = cores,
+             forks = tonumber(s:match("\nprocesses%s+(%d+)")), ctxt = tonumber(s:match("\nctxt%s+(%d+)")),
+             running = tonumber(s:match("\nprocs_running%s+(%d+)")), blocked = tonumber(s:match("\nprocs_blocked%s+(%d+)")) }
 end
 
 local function probes()
@@ -138,6 +143,20 @@ local function label(p)
     return p.comm
 end
 
+-- ----- names of processes that start and exit between samples ----------------------------------------------------
+-- While the fork rate is high, scan /proc once a second for a few seconds and remember every pid never seen before, with its command
+-- line. A process that lives under a second can still be missed; the fork COUNT is exact either way.
+local seen_pids, recent = {}, {}
+local function note_new(snapshot)
+    for pid, p in pairs(snapshot.procs) do
+        if not seen_pids[pid .. ":" .. p.ticks] and not seen_pids[pid] then
+            seen_pids[pid] = true
+            recent[#recent + 1] = { t = os.date("%H:%M:%S"), pid = pid, name = label(p), cmd = (p.cmd or ""):sub(1, 120) }
+            while #recent > 40 do table.remove(recent, 1) end
+        end
+    end
+end
+
 -- ----- main loop -------------------------------------------------------------------------------------------------
 local PAGE_KB = 4
 local first_probes = probes()
@@ -147,6 +166,8 @@ say("started: /proc readable=" .. tostring(ok_any) .. ", json=" .. tostring(okj)
 if not ok_any then say("WARN: /proc cannot be read from a daemon on this firmware; the status page will say so") end
 
 local prev, prev_cpu, prev_t = read_all(), cpu_total(), socket.gettime()
+for pid in pairs(prev.procs) do seen_pids[pid] = true end
+local fast_until = 0
 local next_hist, hist = 0, {}
 do
     local raw = get("hist")
@@ -154,9 +175,19 @@ do
 end
 
 while true do
-    socket.sleep(SAMPLE_S)
+    if socket.gettime() < fast_until then
+        for _ = 1, SAMPLE_S do socket.sleep(1); note_new(read_all()) end      -- once a second while the fork rate is high
+    else
+        socket.sleep(SAMPLE_S)
+    end
     local now = socket.gettime()
     local cur, cpu = read_all(), cpu_total()
+    note_new(cur)
+    local fork_rate
+    if cpu and prev_cpu and cpu.forks and prev_cpu.forks and (now - prev_t) > 0 then
+        fork_rate = math.floor((cpu.forks - prev_cpu.forks) / (now - prev_t) * 10 + 0.5) / 10
+        if fork_rate >= 5 then fast_until = now + 30 end                       -- 5 or more new processes a second: look closely
+    end
     local dt = now - prev_t
     local hz = 100                                     -- clock ticks per second: 100 on Linux/ARM and x86
     local rows, cpu_sum = {}, 0
@@ -187,16 +218,17 @@ while true do
                     system = math.floor((cpu.system - prev_cpu.system) / d * 1000 + 0.5) / 10, cores = cpu.cores }
     end
 
-    local snap = { version = "0.1.0", time = os.date("%Y-%m-%d %H:%M:%S"), uptime = (slurp("/proc/uptime") or ""):match("^(%S+)"),
+    local snap = { version = "0.2.0", time = os.date("%Y-%m-%d %H:%M:%S"), uptime = (slurp("/proc/uptime") or ""):match("^(%S+)"),
                    load = loadavg(), mem = meminfo(), cpu = cpu_pct, nproc = #rows, top = top, topmem = topmem,
-                   pid_scan = cur.pid_scan, probes = first_probes, ok = ok_any }
+                   pid_scan = cur.pid_scan, probes = first_probes, ok = ok_any,
+                   forks_per_s = fork_rate, running = cpu and cpu.running, blocked = cpu and cpu.blocked, recent = recent }
     if okj then put("snap", json.encode(snap)) end
 
     if now >= next_hist then
         next_hist = now + HIST_S
         local best = top[1]
         hist[#hist + 1] = { t = os.date("%H:%M"), load = snap.load and snap.load.l1, busy = cpu_pct and cpu_pct.busy,
-                            top = best and (best.name .. " " .. best.cpu .. "%") or "", free_mb = snap.mem and snap.mem.avail_kb and math.floor(snap.mem.avail_kb / 1024) }
+                            top = best and (best.name .. " " .. best.cpu .. "%") or "", forks = fork_rate, free_mb = snap.mem and snap.mem.avail_kb and math.floor(snap.mem.avail_kb / 1024) }
         while #hist > HIST_KEEP do table.remove(hist, 1) end
         if okj then put("hist", json.encode(hist)) end
     end

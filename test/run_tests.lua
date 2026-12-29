@@ -3,15 +3,20 @@ local FAKE = (arg[0]:match("^(.*)/[^/]*$") or ".") .. "/proc"
 local real_open = io.open
 local t = 0
 local ticks = { [1] = 100, [812] = 5000, [900] = 20 }
+local function late_pid() return t >= 1 end
 local function stat(pid, comm, tk, rss) return string.format("%d (%s) S 1 1 1 0 -1 4194560 0 0 0 0 %d 0 0 0 20 0 1 0 100 1000 %d 18446744073709551615", pid, comm, tk, rss) end
 io.open = function(path, mode)
   local function f(text) local s = text; return { read = function() return s end, close = function() end } end
   if path == "/proc/loadavg" then return f("3.20 3.21 3.13 2/140 900") end
   if path == "/proc/meminfo" then return f("MemTotal: 248000 kB\nMemFree: 60000 kB\nMemAvailable: 175000 kB\nBuffers: 1000 kB\nCached: 90000 kB\n") end
-  if path == "/proc/stat" then return f(string.format("cpu  %d 0 %d %d %d 0 0\ncpu0 1 1 1 1\ncpu1 1 1 1 1\n", 1000 + t * 150, 200 + t * 20, 5000 + t * 30, 10)) end
+  if path == "/proc/stat" then return f(string.format("cpu  %d 0 %d %d %d 0 0\ncpu0 1 1 1 1\ncpu1 1 1 1 1\nctxt 5000\nprocesses %d\nprocs_running 3\nprocs_blocked 0\n", 1000 + t * 150, 200 + t * 20, 5000 + t * 30, 10, 900 + t * 60)) end
   if path == "/proc/uptime" then return f("12345.67 1000.0") end
   local pid, file = path:match("^/proc/(%d+)/(%a+)$")
   pid = tonumber(pid)
+  if pid == 955 and late_pid() then
+    if file == "stat" then return f(stat(955, "lua", 3, 100)) end
+    if file == "cmdline" then return f("lua\0/lib/genohm-scada/core/event.lua\0") end
+  end
   if pid and ticks[pid] then
     if file == "stat" then
       local comm = pid == 812 and "lua" or (pid == 900 and "lua" or "init")
@@ -51,4 +56,6 @@ check(snap:find('"cpu":80', 1, true), "Sonos daemon CPU = 400 ticks in 5 s = 80 
 check(snap:find('"avail_kb":175000', 1, true), "memory available parsed")
 check(snap:find('"cores":2', 1, true), "two cores counted")
 check(stored["app:cbus-sysmon:hist"] ~= nil, "history written")
+check(snap:find('"forks_per_s":12', 1, true), "fork rate = 60 new processes in 5 s = 12 per second")
+check(snap:find("event.lua", 1, true), "a process that appeared after the first sample is listed under new processes")
 print(pass .. " passed, 0 failed")
