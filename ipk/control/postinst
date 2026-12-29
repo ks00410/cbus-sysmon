@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "cbus-sysmon installed. Open the app tile to see the processes."
+exit 0

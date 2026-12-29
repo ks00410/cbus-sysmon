@@ -1,0 +1,10 @@
+Package: cbus-sysmon
+Version: 0.1.0
+Architecture: all
+Title: System monitor
+Type: App
+Brand: cbus;se;lm;fl;lx
+Verified: 0
+Developer: ks00410
+Description: Read-only process monitor: load, memory and the processes using the most CPU and memory, with a one-minute history. Reads /proc only; runs no command and changes nothing.
+Category: Tools

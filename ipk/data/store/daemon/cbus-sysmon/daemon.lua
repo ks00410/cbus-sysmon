@@ -1,0 +1,204 @@
+--[[
+================================================================================
+  FILE:    daemon.lua   (package cbus-sysmon, store/daemon/cbus-sysmon/daemon.lua)
+  VERSION: 0.1.0 (2026-12-29)
+  PURPOSE: Read-only system monitor for the 5500AC2. Every 5 seconds it reads /proc (load average, memory, every process's own
+           CPU time and memory) and writes a JSON snapshot to the storage key "app:cbus-sysmon:snap". Every 60 seconds it appends
+           the busiest processes to a rolling history (storage key "app:cbus-sysmon:hist", the last 120 minutes).
+           It runs no command, opens no socket and writes no User Parameter. The status page (index.lp) only reads the snapshot.
+  CPU %:   per process, from two readings of utime+stime (clock ticks) taken a few seconds apart, divided by the elapsed ticks.
+           100 % = one full CPU core. The controller has more than one core, so a process can show above 100 %.
+  PROBES:  the first snapshot has a "probes" list: which /proc files could be read (ok / error text). If /proc is blocked for a
+           daemon, the page says so instead of showing an empty table.
+  LOG:     lines start with "CBUS-SYSMON". One line at start, one line if /proc cannot be read.
+  CHANGELOG:
+    v0.1.0 (2026-12-29): Initial release.
+================================================================================
+]]
+
+local APP = "cbus-sysmon"
+local STORE_PREFIX = "app:" .. APP .. ":"
+local SAMPLE_S, HIST_S, HIST_KEEP, TOP_N = 5, 60, 120, 12
+
+pcall(require, "apps")
+local socket = require("socket")
+local okj, json = pcall(require, "json")
+
+local function say(msg) if type(log) == "function" then log("CBUS-SYSMON " .. msg) else print("CBUS-SYSMON " .. msg) end end
+
+local function put(k, v)
+    if type(storage) == "table" and type(storage.set) == "function" then pcall(storage.set, STORE_PREFIX .. k, v) end
+end
+local function get(k)
+    if type(storage) == "table" and type(storage.get) == "function" then
+        local ok, v = pcall(storage.get, STORE_PREFIX .. k); if ok then return v end
+    end
+end
+
+-- ----- /proc readers ---------------------------------------------------------------------------------------------
+local function slurp(path)
+    local f, err = io.open(path, "r")
+    if not f then return nil, tostring(err) end
+    local s = f:read("*a"); f:close()
+    return s
+end
+
+local function listdir_pids()
+    -- no lfs guaranteed: use the shell-free trick of reading the numeric directory names through io.popen("ls") only if popen works;
+    -- otherwise fall back to probing pids 1..PID_MAX with io.open (cheap: a failed open is a stat).
+    local pids = {}
+    local okl, lfs = pcall(require, "lfs")
+    if okl and lfs and lfs.dir then
+        for name in lfs.dir("/proc") do
+            local n = tonumber(name); if n then pids[#pids + 1] = n end
+        end
+        return pids, "lfs"
+    end
+    for n = 1, 4000 do
+        local f = io.open("/proc/" .. n .. "/stat", "r")
+        if f then f:close(); pids[#pids + 1] = n end
+    end
+    return pids, "probe"
+end
+
+local function parse_stat(s)
+    if not s then return nil end
+    -- pid (comm) state ppid ... utime(14) stime(15) ... rss(24); the name can hold spaces and brackets, so cut at the last ")"
+    local pid, comm, rest = s:match("^(%d+) %((.*)%) (.*)$")
+    if not pid then return nil end
+    local f = {}
+    for w in rest:gmatch("%S+") do f[#f + 1] = w end
+    -- rest starts at field 3 (state)
+    return { pid = tonumber(pid), comm = comm, state = f[1], ppid = tonumber(f[2]),
+             ticks = (tonumber(f[12]) or 0) + (tonumber(f[13]) or 0), rss_pages = tonumber(f[22]) or 0 }
+end
+
+local function cmdline(pid)
+    local s = slurp("/proc/" .. pid .. "/cmdline")
+    if not s or s == "" then return nil end
+    return (s:gsub("%z", " "):gsub("%s+$", ""))
+end
+
+local function read_all()
+    local snap = { procs = {} }
+    local pids, how = listdir_pids()
+    snap.pid_scan = how
+    for _, pid in ipairs(pids) do
+        local st = parse_stat(slurp("/proc/" .. pid .. "/stat"))
+        if st then
+            local c = cmdline(pid)
+            st.cmd = c
+            snap.procs[pid] = st
+        end
+    end
+    return snap
+end
+
+local function meminfo()
+    local s = slurp("/proc/meminfo"); if not s then return nil end
+    local m = {}
+    for k, v in s:gmatch("(%w+):%s+(%d+)") do m[k] = tonumber(v) end
+    return { total_kb = m.MemTotal, free_kb = m.MemFree, avail_kb = m.MemAvailable or ((m.MemFree or 0) + (m.Buffers or 0) + (m.Cached or 0)),
+             buffers_kb = m.Buffers, cached_kb = m.Cached, swap_total_kb = m.SwapTotal, swap_free_kb = m.SwapFree }
+end
+
+local function loadavg()
+    local s = slurp("/proc/loadavg"); if not s then return nil end
+    local a, b, c, run, last = s:match("^(%S+) (%S+) (%S+) (%S+) (%S+)")
+    return { l1 = tonumber(a), l5 = tonumber(b), l15 = tonumber(c), running = run }
+end
+
+local function cpu_total()
+    local s = slurp("/proc/stat"); if not s then return nil end
+    local line = s:match("^cpu%s+([^\n]+)")
+    if not line then return nil end
+    local t, n = 0, 0
+    local f = {}
+    for w in line:gmatch("%d+") do f[#f + 1] = tonumber(w); t = t + tonumber(w) end
+    local cores = 0
+    for _ in s:gmatch("\ncpu%d+") do cores = cores + 1 end
+    return { total = t, idle = f[4] or 0, iowait = f[5] or 0, user = f[1] or 0, system = f[3] or 0, cores = cores }
+end
+
+local function probes()
+    local out = {}
+    for _, p in ipairs({ "/proc/loadavg", "/proc/meminfo", "/proc/stat", "/proc/1/stat", "/proc/self/stat", "/proc/uptime" }) do
+        local s, err = slurp(p)
+        out[#out + 1] = { path = p, ok = s ~= nil, err = err }
+    end
+    return out
+end
+
+-- ----- friendly names: which app or script a lua process belongs to ------------------------------------------------
+local function label(p)
+    local c = p.cmd or ""
+    local app = c:match("/store/daemon/([%w_%-%.]+)/") or c:match("cbus%-[%w%-]+") or c:match("daemon/([%w_%-%.]+)")
+    if app then return p.comm .. " (" .. app .. ")" end
+    if c ~= "" then return p.comm .. ": " .. c:sub(1, 70) end
+    return p.comm
+end
+
+-- ----- main loop -------------------------------------------------------------------------------------------------
+local PAGE_KB = 4
+local first_probes = probes()
+local ok_any = false
+for _, p in ipairs(first_probes) do if p.ok then ok_any = true end end
+say("started: /proc readable=" .. tostring(ok_any) .. ", json=" .. tostring(okj))
+if not ok_any then say("WARN: /proc cannot be read from a daemon on this firmware; the status page will say so") end
+
+local prev, prev_cpu, prev_t = read_all(), cpu_total(), socket.gettime()
+local next_hist, hist = 0, {}
+do
+    local raw = get("hist")
+    if raw and okj then local okd, v = pcall(json.decode, raw); if okd and type(v) == "table" then hist = v end end
+end
+
+while true do
+    socket.sleep(SAMPLE_S)
+    local now = socket.gettime()
+    local cur, cpu = read_all(), cpu_total()
+    local dt = now - prev_t
+    local hz = 100                                     -- clock ticks per second: 100 on Linux/ARM and x86
+    local rows, cpu_sum = {}, 0
+    for pid, p in pairs(cur.procs) do
+        local o = prev.procs[pid]
+        local pct = 0
+        if o and o.comm == p.comm and dt > 0 then pct = (p.ticks - o.ticks) / hz / dt * 100 end
+        if pct < 0 then pct = 0 end
+        cpu_sum = cpu_sum + pct
+        rows[#rows + 1] = { pid = pid, name = label(p), comm = p.comm, cpu = math.floor(pct * 10 + 0.5) / 10,
+                            rss_kb = p.rss_pages * PAGE_KB, state = p.state, ppid = p.ppid }
+    end
+    table.sort(rows, function(a, b) if a.cpu ~= b.cpu then return a.cpu > b.cpu end return a.rss_kb > b.rss_kb end)
+    local top = {}
+    for i = 1, math.min(TOP_N, #rows) do top[i] = rows[i] end
+    local byMem = {}
+    for _, r in ipairs(rows) do byMem[#byMem + 1] = r end
+    table.sort(byMem, function(a, b) return a.rss_kb > b.rss_kb end)
+    local topmem = {}
+    for i = 1, math.min(6, #byMem) do topmem[i] = byMem[i] end
+
+    local cpu_pct
+    if cpu and prev_cpu and (cpu.total - prev_cpu.total) > 0 then
+        local d = cpu.total - prev_cpu.total
+        cpu_pct = { busy = math.floor((1 - (cpu.idle - prev_cpu.idle) / d) * 1000 + 0.5) / 10,
+                    iowait = math.floor((cpu.iowait - prev_cpu.iowait) / d * 1000 + 0.5) / 10,
+                    user = math.floor((cpu.user - prev_cpu.user) / d * 1000 + 0.5) / 10,
+                    system = math.floor((cpu.system - prev_cpu.system) / d * 1000 + 0.5) / 10, cores = cpu.cores }
+    end
+
+    local snap = { version = "0.1.0", time = os.date("%Y-%m-%d %H:%M:%S"), uptime = (slurp("/proc/uptime") or ""):match("^(%S+)"),
+                   load = loadavg(), mem = meminfo(), cpu = cpu_pct, nproc = #rows, top = top, topmem = topmem,
+                   pid_scan = cur.pid_scan, probes = first_probes, ok = ok_any }
+    if okj then put("snap", json.encode(snap)) end
+
+    if now >= next_hist then
+        next_hist = now + HIST_S
+        local best = top[1]
+        hist[#hist + 1] = { t = os.date("%H:%M"), load = snap.load and snap.load.l1, busy = cpu_pct and cpu_pct.busy,
+                            top = best and (best.name .. " " .. best.cpu .. "%") or "", free_mb = snap.mem and snap.mem.avail_kb and math.floor(snap.mem.avail_kb / 1024) }
+        while #hist > HIST_KEEP do table.remove(hist, 1) end
+        if okj then put("hist", json.encode(hist)) end
+    end
+    prev, prev_cpu, prev_t = cur, cpu, now
+end
