@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1 (2026-12-30)
+- **Network sources.** Answers "is the network noisy, or is this controller making its own traffic?" from the controller's own counters:
+  broadcast and multicast per second and as a share of incoming IP packets; connections this controller opens vs connections others open to it
+  (per minute); TCP resets and retransmits; UDP datagrams in and out, and for ports nobody listens on; the listening UDP ports with their drops
+  (1900 SSDP, 5353 mDNS and so on). The page states in words whether separating the network would help: a high broadcast and multicast share
+  points at a VLAN or multicast filtering; mostly outbound connections point at the controller's own polling.
+- Reads `/proc/net/snmp`, `/proc/net/netstat`, `/proc/net/udp` and the multicast and drop columns of `/proc/net/dev`; each is optional and listed in the probes.
+- The one-minute history adds the broadcast share and outbound connections per minute.
+- Tests: 11 new checks in `test/test_extra.lua` (36 in all), 4 more end to end (42), written against real Linux layouts; the new checks fail on 0.5.0's library.
+
 ## 0.5.0 (2026-12-30)
 - **System readings** (`libs/cbus_sysmon/extra.lua`): context switches and interrupts per second; storage read and write KB/s, requests per second
   and % busy per device; network KB/s and packets per second per interface; dirty and write-back memory, slab, mapped; page faults, swap

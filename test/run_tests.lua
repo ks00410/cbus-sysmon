@@ -51,6 +51,9 @@ io.open = function(path, mode)
   if path:match("^/proc/self/stat") then return f(stat(900, "lua", 20, 500)) end
   if path == "/proc/diskstats" then return f(string.format(" 179 0 mmcblk0 1200 300 96000 4000 %d 800 %d 90000 0 %d 94000\n", 5000 + t * 50, 400000 + t * 800, 50000 + t * 500)) end
   if path == "/proc/net/dev" then return f(string.format("  eth0: %d %d 0 0 0 0 0 0 %d %d 0 0 0 0 0 0\n", 1048576 + t * 102400, 1000 + t * 100, 2097152 + t * 51200, 1500 + t * 50)) end
+  if path == "/proc/net/snmp" then return f("Ip: Forwarding InReceives\nIp: 2 " .. (100000 + t * 1000) .. "\nTcp: ActiveOpens PassiveOpens AttemptFails OutRsts RetransSegs\nTcp: " .. (5000 + t * 10) .. " " .. (3000 + t * 2) .. " 0 " .. (900 + t) .. " " .. (120 + t) .. "\nUdp: InDatagrams NoPorts InErrors OutDatagrams\nUdp: " .. (60000 + t * 600) .. " " .. (800 + t * 100) .. " 0 40000\n") end
+  if path == "/proc/net/netstat" then return f("IpExt: InMcastPkts InBcastPkts\nIpExt: " .. (20000 + t * 150) .. " " .. (30000 + t * 250) .. "\n") end
+  if path == "/proc/net/udp" then return f("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n   7: 00000000:076C 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 111 2 00000000 12\n") end
   if path == "/proc/vmstat" then return f("pgpgin 1000\npgpgout " .. (2000 + t * 250) .. "\npswpin 0\npswpout 0\npgmajfault 50\n") end
   if path == "/sys/class/thermal/thermal_zone0/temp" then return f("51000\n") end
   if path == "/tmp/cbusstats.txt" then return f(CBUS_STATS) end
@@ -146,4 +149,8 @@ check(snap:find('"cbus":{', 1, true) and snap:find('"state":"Offline"', 1, true)
 check(snap:find('C-Bus is not connected', 1, true), "an unwired controller says plainly that C-Bus is not connected")
 local hist = stored["app:cbus-sysmon:hist"] or ""
 check(hist:find('"disk_w_kbs":', 1, true) and hist:find('"ctxt":', 1, true), "the one-minute history carries storage writes and context switches")
+check(snap:find('"flows":{', 1, true) and snap:find('"noise_pct":40', 1, true), "network sources: 40 % of incoming IP packets are broadcast or multicast")
+check(snap:find('"tcp_out_per_min":120', 1, true) and snap:find('"tcp_in_per_min":24', 1, true), "network sources: connections this controller opens (120/min) and others open (24/min)")
+check(snap:find('"udp_ports":[{', 1, true) and snap:find('"port":1900', 1, true), "network sources: the UDP port list carries SSDP")
+check(stored["app:cbus-sysmon:hist"]:find('"noise_pct":40', 1, true) and stored["app:cbus-sysmon:hist"]:find('"conn_out":120', 1, true), "the one-minute history keeps the broadcast share and outbound connections")
 print(pass .. " passed, 0 failed")

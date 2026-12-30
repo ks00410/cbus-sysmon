@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   FILE:    extra.lua   (cbus-sysmon store/libs/cbus_sysmon/extra.lua)
-  VERSION: 0.1.0 (2026-12-30), shipped with cbus-sysmon 0.5.0
+  VERSION: 0.2.0 (2026-12-30), shipped with cbus-sysmon 0.5.1
   PURPOSE: Extra read-only datapoints for cbus-sysmon, to find what loads the controller. Every reader takes its text from an injected
            slurp(path) function (nil when a file cannot be read), so it can be tested offline and so a missing file never stops the daemon.
            Nothing here runs a command, opens a socket or writes anything.
@@ -18,6 +18,11 @@
     freq   CPU clock in MHz (/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq)
     procio per process KB/s read and written to storage, and written characters (/proc/<pid>/io), for the pids you pass in
   CHANGELOG:
+    v0.2.0 (2026-12-30): NETWORK SOURCES. Multicast and broadcast received per second (/proc/net/dev field 8, /proc/net/netstat
+                         InBcastPkts), connections opened by this controller vs by others (/proc/net/snmp ActiveOpens, PassiveOpens), resets
+                         and retransmits, UDP datagrams in and receive errors, and the busiest local UDP ports (/proc/net/udp, which local
+                         service the traffic is for). Tells a noisy network (broadcast, multicast: a VLAN or multicast filtering helps) apart
+                         from load the controller makes itself (outbound connections: a VLAN does not help).
     v0.1.0 (2026-12-30): Initial release (offline tests in test_extra.lua).
 ================================================================================
 ]]
@@ -54,10 +59,53 @@ function M.parse_netdev(s)
         if name and name ~= "lo" then
             local f = {}
             for v in rest:gmatch("%d+") do f[#f + 1] = num(v) end
-            if #f >= 10 then out[name] = { rx_bytes = f[1], rx_packets = f[2], tx_bytes = f[9], tx_packets = f[10] } end
+            -- rx: bytes packets errs drop fifo frame compressed multicast | tx: bytes packets ...
+            if #f >= 10 then out[name] = { rx_bytes = f[1], rx_packets = f[2], rx_drop = f[4], rx_multicast = f[8], tx_bytes = f[9], tx_packets = f[10] } end
         end
     end
     return out
+end
+
+-- /proc/net/snmp and /proc/net/netstat: pairs of lines "Tcp: Name1 Name2 ..." then "Tcp: v1 v2 ...". Returns { Tcp = {ActiveOpens=..}, Udp = {..}, IpExt = {..} }
+function M.parse_snmp(s)
+    if not s then return nil end
+    local out, heads = {}, {}
+    for line in s:gmatch("[^\n]+") do
+        local sect, rest = line:match("^(%w+):%s*(.*)$")
+        if sect then
+            local first = rest:match("^(%S+)")
+            if first and not tonumber(first) then
+                local names = {}; for w in rest:gmatch("%S+") do names[#names + 1] = w end
+                heads[sect] = names
+            elseif heads[sect] then
+                local t, i = {}, 0
+                for v in rest:gmatch("%S+") do i = i + 1; local k = heads[sect][i]; if k then t[k] = tonumber(v) end end
+                out[sect] = t
+            end
+        end
+    end
+    if not next(out) then return nil end
+    return out
+end
+
+-- /proc/net/udp: "sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops"
+-- Returns the listening UDP ports with their receive queue and drop count (which local service the datagrams are for).
+function M.parse_udp_ports(s)
+    if not s then return nil end
+    local ports = {}
+    for line in s:gmatch("[^\n]+") do
+        local lport, rq, drops = line:match("^%s*%d+:%s+%x+:(%x+)%s+%x+:%x+%s+%x%x%s+%x+:(%x+).-(%d+)%s*$")
+        if lport then
+            local p = tonumber(lport, 16)
+            local e = ports[p] or { port = p, sockets = 0, rx_queue = 0, drops = 0 }
+            e.sockets = e.sockets + 1; e.rx_queue = e.rx_queue + (tonumber(rq, 16) or 0); e.drops = e.drops + (tonumber(drops) or 0)
+            ports[p] = e
+        end
+    end
+    local list = {}
+    for _, e in pairs(ports) do list[#list + 1] = e end
+    table.sort(list, function(a, b) if a.drops ~= b.drops then return a.drops > b.drops end return a.port < b.port end)
+    return list
 end
 
 -- /proc/stat: ctxt N, intr TOTAL ..., softirq TOTAL ...
@@ -144,6 +192,7 @@ function M.new(slurp)
 
     local function probe_list()
         local paths = { "/proc/diskstats", "/proc/net/dev", "/proc/stat", "/proc/meminfo", "/proc/vmstat", "/proc/net/tcp",
+                        "/proc/net/snmp", "/proc/net/netstat", "/proc/net/udp",
                         "/proc/pressure/cpu", FREQ, THERMAL[1] }
         local out = {}
         for _, p in ipairs(paths) do local s, err = slurp(p); out[#out + 1] = { path = p, ok = s ~= nil, err = (s == nil) and tostring(err or "unreadable") or nil } end
@@ -154,12 +203,14 @@ function M.new(slurp)
         local cur = {
             disk = M.parse_diskstats(slurp("/proc/diskstats")), net = M.parse_netdev(slurp("/proc/net/dev")),
             stat = M.parse_stat_extra(slurp("/proc/stat")), vm = M.parse_vmstat(slurp("/proc/vmstat")), procio = {},
+            snmp = M.parse_snmp(slurp("/proc/net/snmp")), netstat = M.parse_snmp(slurp("/proc/net/netstat")),
         }
         for _, pid in ipairs(pids or {}) do
             local io = M.parse_procio(slurp("/proc/" .. pid .. "/io"))
             if io then cur.procio[pid] = io end
         end
         local out = { mem = M.parse_meminfo_extra(slurp("/proc/meminfo")), tcp = M.parse_tcp_states(slurp("/proc/net/tcp")),
+                      udp_ports = M.parse_udp_ports(slurp("/proc/net/udp")),
                       freq_mhz = M.parse_freq_mhz(slurp(FREQ)),
                       psi = { cpu = M.parse_psi(slurp("/proc/pressure/cpu")), io = M.parse_psi(slurp("/proc/pressure/io")),
                               memory = M.parse_psi(slurp("/proc/pressure/memory")) } }
@@ -187,10 +238,40 @@ function M.new(slurp)
                 local o = prev.net[name]
                 if o then
                     out.net[name] = { rx_kbs = rate(n.rx_bytes, o.rx_bytes, dt, 1 / 1024), tx_kbs = rate(n.tx_bytes, o.tx_bytes, dt, 1 / 1024),
+                                      rx_mcast_pps = rate(n.rx_multicast, o.rx_multicast, dt), rx_drop_pps = rate(n.rx_drop, o.rx_drop, dt),
                                       rx_pps = rate(n.rx_packets, o.rx_packets, dt), tx_pps = rate(n.tx_packets, o.tx_packets, dt) }
                 end
             end
             if not next(out.net) then out.net = nil end
+            -- where the traffic comes from: the network (broadcast, multicast) or this controller (connections it opens)
+            local sn, ps = cur.snmp, prev.snmp
+            local ns, pn = cur.netstat, prev.netstat
+            if sn and ps then
+                local t, pt = sn.Tcp or {}, ps.Tcp or {}
+                local u, pu = sn.Udp or {}, ps.Udp or {}
+                local ip, pip = sn.Ip or {}, ps.Ip or {}
+                out.flows = {
+                    tcp_out_per_min = rate(t.ActiveOpens, pt.ActiveOpens, dt, 60),       -- connections this controller opened
+                    tcp_in_per_min = rate(t.PassiveOpens, pt.PassiveOpens, dt, 60),      -- connections others opened to it
+                    tcp_resets_per_min = rate(t.OutRsts, pt.OutRsts, dt, 60),
+                    tcp_retrans_per_min = rate(t.RetransSegs, pt.RetransSegs, dt, 60),
+                    tcp_failed_per_min = rate(t.AttemptFails, pt.AttemptFails, dt, 60),
+                    udp_in_pps = rate(u.InDatagrams, pu.InDatagrams, dt), udp_out_pps = rate(u.OutDatagrams, pu.OutDatagrams, dt),
+                    udp_noport_pps = rate(u.NoPorts, pu.NoPorts, dt),                   -- datagrams for a port nobody listens on
+                    udp_errors_per_min = rate(u.InErrors, pu.InErrors, dt, 60),
+                    ip_in_pps = rate(ip.InReceives, pip.InReceives, dt),
+                }
+                if ns and pn then
+                    local x, px = ns.IpExt or {}, pn.IpExt or {}
+                    out.flows.bcast_in_pps = rate(x.InBcastPkts, px.InBcastPkts, dt)
+                    out.flows.mcast_in_pps = rate(x.InMcastPkts, px.InMcastPkts, dt)
+                end
+                -- share of incoming IP packets that are broadcast or multicast: the part a VLAN or multicast filtering would remove
+                local f = out.flows
+                if f.ip_in_pps and f.ip_in_pps > 0 and (f.bcast_in_pps or f.mcast_in_pps) then
+                    f.noise_pct = round(((f.bcast_in_pps or 0) + (f.mcast_in_pps or 0)) / f.ip_in_pps * 100, 0)
+                end
+            end
             if cur.vm and prev.vm then
                 out.vm = { majfault_per_s = rate(cur.vm.pgmajfault, prev.vm.pgmajfault, dt), swapin_per_s = rate(cur.vm.pswpin, prev.vm.pswpin, dt),
                            swapout_per_s = rate(cur.vm.pswpout, prev.vm.pswpout, dt), pgin_kbs = rate(cur.vm.pgpgin, prev.vm.pgpgin, dt),

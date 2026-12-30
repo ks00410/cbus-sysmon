@@ -1,4 +1,4 @@
-# cbus-sysmon 0.5.0
+# cbus-sysmon 0.5.1
 
 Read-only system monitor app for the Schneider SpaceLogic C-Bus Application Controller (5500AC, 5500NAC) and other LogicMachine controllers. It shows the load, memory and the processes using the most
 CPU and memory, plus a one-line-per-minute history for the last two hours, so an intermittent high load can be traced after the fact.
@@ -53,4 +53,7 @@ Apps page, Install from file, `dist/cbus-sysmon_0.4.0_all.ipk`, tick "Allow to i
 - **C-Bus network card:** bus utilisation, sent and received per second, errors per minute and the share of messages not acknowledged. It reads
   the C-Bus interface statistics file, which the admin's "C-Bus status" view is built on. If no C-Bus network is connected it says so.
 - **Scripts table:** a "Writes, KB/s" column shows how much each controller script writes to storage.
+- **Network card (0.5.1):** broadcast and multicast as a share of incoming packets, connections the controller opens versus connections opened to
+  it, UDP in and out, resets and retransmits, and the listening UDP ports. It says in words whether separating the network (a VLAN, or multicast
+  filtering on the switch) would reduce the traffic, or whether the controller is making the traffic itself.
 

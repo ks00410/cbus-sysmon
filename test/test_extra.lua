@@ -83,5 +83,43 @@ check(s3.sys.ctxt_per_s == nil, "a counter that went backwards is skipped")
 local empty = X.new(function() return nil, "denied" end):sample({}, 5)
 check(empty.mem == nil and empty.tcp == nil and empty.temp_c == nil, "no readable files: every datapoint nil, no error")
 
+-- 0.2.0: network sources (real Linux layouts: /proc/net/snmp and /proc/net/netstat are header/value line pairs)
+local SNMP1 = "Ip: Forwarding DefaultTTL InReceives InHdrErrors\nIp: 2 64 100000 0\n" ..
+  "Tcp: RtoAlgorithm RtoMin RtoMax MaxConn ActiveOpens PassiveOpens AttemptFails EstabResets CurrEstab InSegs OutSegs RetransSegs InErrs OutRsts\n" ..
+  "Tcp: 1 200 120000 -1 5000 3000 10 20 25 400000 380000 120 0 900\n" ..
+  "Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors\nUdp: 60000 800 2 40000 0 0\n"
+local SNMP2 = "Ip: Forwarding DefaultTTL InReceives InHdrErrors\nIp: 2 64 101000 0\n" ..
+  "Tcp: RtoAlgorithm RtoMin RtoMax MaxConn ActiveOpens PassiveOpens AttemptFails EstabResets CurrEstab InSegs OutSegs RetransSegs InErrs OutRsts\n" ..
+  "Tcp: 1 200 120000 -1 5010 3002 10 20 25 400500 380450 121 0 901\n" ..
+  "Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors\nUdp: 60600 900 2 40100 0 0\n"
+local NETSTAT1 = "TcpExt: SyncookiesSent\nTcpExt: 0\nIpExt: InNoRoutes InTruncatedPkts InMcastPkts OutMcastPkts InBcastPkts OutBcastPkts\nIpExt: 0 0 20000 100 30000 50\n"
+local NETSTAT2 = "TcpExt: SyncookiesSent\nTcpExt: 0\nIpExt: InNoRoutes InTruncatedPkts InMcastPkts OutMcastPkts InBcastPkts OutBcastPkts\nIpExt: 0 0 20150 100 30250 50\n"
+local UDP = [[
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops
+   7: 00000000:076C 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 111 2 00000000 12
+   8: 00000000:14E9 00000000:0000 07 00000000:00000100 00:00000000 00000000     0        0 112 2 00000000 0
+   9: 00000000:0044 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 113 2 00000000 0
+]]
+local sn = X.parse_snmp(SNMP1)
+check(sn and sn.Tcp.ActiveOpens == 5000 and sn.Udp.NoPorts == 800 and sn.Ip.InReceives == 100000, "snmp: header/value pairs parsed by name")
+check(X.parse_snmp(NETSTAT1).IpExt.InBcastPkts == 30000, "netstat: IpExt broadcast counter")
+local up = X.parse_udp_ports(UDP)
+check(up[1].port == 1900 and up[1].drops == 12, "udp: SSDP port 1900 (0x076C) listed first by drops")
+check(#up == 3 and up[2].port == 68 or up[3].port == 68, "udp: every listening port listed (DHCP 68, mDNS 5353)")
+local files2 = { ["/proc/net/dev"] = "  eth0: 1000 10 0 5 0 0 0 200 2000 20 0 0 0 0 0 0\n", ["/proc/net/snmp"] = SNMP1, ["/proc/net/netstat"] = NETSTAT1, ["/proc/net/udp"] = UDP }
+local col2 = X.new(function(p) return files2[p] end)
+col2:sample({}, nil)
+files2["/proc/net/dev"] = "  eth0: 6000 1010 0 9 0 0 0 450 7000 520 0 0 0 0 0 0\n"; files2["/proc/net/snmp"] = SNMP2; files2["/proc/net/netstat"] = NETSTAT2
+local s2 = col2:sample({}, 5)
+local fl = s2.flows
+check(fl and fl.tcp_out_per_min == 120 and fl.tcp_in_per_min == 24, "connections opened by the controller (10 in 5 s = 120/min) and by others (2 in 5 s = 24/min)")
+check(fl.bcast_in_pps == 50 and fl.mcast_in_pps == 30, "broadcast in 250/5 s = 50/s, multicast 150/5 s = 30/s")
+check(fl.ip_in_pps == 200 and fl.noise_pct == 40, "80 of 200 IP packets a second are broadcast or multicast = 40 %: " .. tostring(fl.noise_pct))
+check(fl.udp_noport_pps == 20, "100 datagrams in 5 s for ports nobody listens on = 20/s")
+check(s2.net.eth0.rx_mcast_pps == 50 and s2.net.eth0.rx_drop_pps == 0.8, "interface multicast (250 in 5 s) and drops (4 in 5 s)")
+check(s2.udp_ports and s2.udp_ports[1].port == 1900, "busiest UDP ports in the sample")
+local none = X.new(function() return nil end); none:sample({}, nil)
+check(none:sample({}, 5).flows == nil, "no snmp file: no flows section, no error")
+
 if fails > 0 then print(fails .. " FAILED"); os.exit(1) end
 print("ALL PASSED")

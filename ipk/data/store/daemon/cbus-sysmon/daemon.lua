@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   FILE:    daemon.lua   (package cbus-sysmon, store/daemon/cbus-sysmon/daemon.lua)
-  VERSION: 0.5.0 (2026-12-30)
+  VERSION: 0.5.1 (2026-12-30)
   PURPOSE: Read-only system monitor for the Schneider SpaceLogic C-Bus Application Controller (LogicMachine platform). Every 5 seconds it reads /proc (load average, memory, every process's own
            CPU time and memory) and writes a JSON snapshot to the storage key "app:cbus-sysmon:snap". Every 60 seconds it appends
            the busiest processes to a rolling history (storage key "app:cbus-sysmon:hist", the last 120 minutes).
@@ -17,6 +17,9 @@
            by a small SQLite page reader below; no SQL library and no command). Per script: processes, CPU %, memory, and how many
            processes it started in the last 5 minutes (event scripts run once per trigger).
   CHANGELOG:
+    v0.5.1 (2026-12-30): NETWORK SOURCES. extra.lua 0.2.0 reads /proc/net/snmp, /proc/net/netstat and /proc/net/udp: broadcast and multicast per
+                         second and as a share of incoming packets, connections this controller opens vs connections others open to it, resets and
+                         retransmits, UDP in, out and for closed ports, and the listening UDP ports. The page says whether a VLAN would help.
     v0.5.0 (2026-12-30): EXTRA DATAPOINTS AND C-BUS NETWORK HEALTH. libs/cbus_sysmon/extra.lua adds context switches and interrupts, storage
                          read and write rates and % busy, network rates, write-back memory, page faults and swap, connections by state, pressure
                          stall, CPU temperature and clock, and storage written per controller script. libs/cbus_sysmon/cbusbus.lua reads the C-Bus
@@ -621,7 +624,7 @@ while true do
                     system = math.floor((cpu.system - prev_cpu.system) / d * 1000 + 0.5) / 10, cores = cpu.cores }
     end
 
-    local snap = { version = "0.5.0", time = os.date("%Y-%m-%d %H:%M:%S"), uptime = (slurp("/proc/uptime") or ""):match("^(%S+)"),
+    local snap = { version = "0.5.1", time = os.date("%Y-%m-%d %H:%M:%S"), uptime = (slurp("/proc/uptime") or ""):match("^(%S+)"),
                    load = loadavg(), mem = meminfo(), cpu = cpu_pct, nproc = #rows, top = top, topmem = topmem,
                    pid_scan = cur.pid_scan, probes = first_probes, ok = ok_any,
                    forks_per_s = fork_rate, running = cpu and cpu.running, blocked = cpu and cpu.blocked, recent = recent,
@@ -667,7 +670,9 @@ while true do
         hist[#hist + 1] = { t = os.date("%H:%M"), load = snap.load and snap.load.l1, busy = cpu_pct and cpu_pct.busy,
                             top = best and (best.name .. " " .. best.cpu .. "%") or "", forks = fork_rate, free_mb = snap.mem and snap.mem.avail_kb and math.floor(snap.mem.avail_kb / 1024),
                             disk_w_kbs = disk_w, ctxt = snap.extra and snap.extra.sys and snap.extra.sys.ctxt_per_s,
-                            bus_pct = snap.cbus and snap.cbus.ok and snap.cbus.util_recent_pct or nil }
+                            bus_pct = snap.cbus and snap.cbus.ok and snap.cbus.util_recent_pct or nil,
+                            noise_pct = snap.extra and snap.extra.flows and snap.extra.flows.noise_pct or nil,
+                            conn_out = snap.extra and snap.extra.flows and snap.extra.flows.tcp_out_per_min or nil }
         while #hist > HIST_KEEP do table.remove(hist, 1) end
         if okj then put("hist", json.encode(hist)) end
     end

@@ -1,7 +1,7 @@
 <!doctype html>
 <html>
 <head>
-<!-- cbus-sysmon index.lp VERSION 0.5.0 (2026-12-30): adds the System and C-Bus network cards and per-script storage writes -->
+<!-- cbus-sysmon index.lp VERSION 0.5.1 (2026-12-30): adds the Network sources card -->
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>System monitor</title>
@@ -52,6 +52,21 @@
       <div class="tile"><b id="x-tcp">-</b><span>Connections: open / closing / stuck</span></div>
     </div>
     <p class="dim" id="x-note"></p>
+  </section>
+  <section class="card">
+    <h2>Network: where the traffic comes from</h2>
+    <div class="tiles">
+      <div class="tile"><b id="n-noise">-</b><span>Broadcast and multicast, share of incoming packets</span></div>
+      <div class="tile"><b id="n-bm">-</b><span>Broadcast / multicast per second</span></div>
+      <div class="tile"><b id="n-out">-</b><span>Connections this controller opens, per minute</span></div>
+      <div class="tile"><b id="n-in">-</b><span>Connections others open to it, per minute</span></div>
+      <div class="tile"><b id="n-udp">-</b><span>UDP in / out per second</span></div>
+      <div class="tile"><b id="n-noport">-</b><span>UDP for a port nobody uses, per second</span></div>
+      <div class="tile"><b id="n-rst">-</b><span>TCP resets / retransmits per minute</span></div>
+    </div>
+    <p id="n-verdict"></p>
+    <table id="udpp"><thead><tr><th>UDP port</th><th class="n">Sockets</th><th class="n">Waiting</th><th class="n">Dropped</th><th>Usually</th></tr></thead><tbody></tbody></table>
+    <p class="dim" id="n-note"></p>
   </section>
   <section class="card">
     <h2>C-Bus network</h2>
@@ -147,6 +162,34 @@
     } else {
       $('#x-note').text(x && x.err ? 'The system readings failed: ' + x.err : 'The system readings are not available: ' + (libs.extra || 'library not loaded') + '.');
     }
+    // 0.5.1: network sources card
+    var f = x && x.flows ? x.flows : null;
+    function r1(v) { return v == null ? '-' : (Math.round(v * 10) / 10); }
+    if (f) {
+      $('#n-noise').text(f.noise_pct == null ? '-' : f.noise_pct + ' %').toggleClass('hot', f.noise_pct != null && f.noise_pct >= 30);
+      $('#n-bm').text(r1(f.bcast_in_pps) + ' / ' + r1(f.mcast_in_pps));
+      $('#n-out').text(r1(f.tcp_out_per_min));
+      $('#n-in').text(r1(f.tcp_in_per_min));
+      $('#n-udp').text(r1(f.udp_in_pps) + ' / ' + r1(f.udp_out_pps));
+      $('#n-noport').text(r1(f.udp_noport_pps));
+      $('#n-rst').text(r1(f.tcp_resets_per_min) + ' / ' + r1(f.tcp_retrans_per_min));
+      var v = [];
+      if (f.noise_pct != null && f.noise_pct >= 30) { v.push('A large share of what arrives is broadcast or multicast sent to every device. A separate VLAN, or multicast filtering (IGMP snooping) on the switch, would remove it.'); }
+      else if (f.noise_pct != null) { v.push('Broadcast and multicast are a small part of the traffic (' + f.noise_pct + ' %): a VLAN would not change the load.'); }
+      if (f.tcp_out_per_min != null && f.tcp_in_per_min != null) {
+        if (f.tcp_out_per_min > 3 * Math.max(1, f.tcp_in_per_min)) { v.push('Most connections are opened by this controller (its own scripts and apps polling devices), so network separation would not reduce them.'); }
+        else if (f.tcp_in_per_min > 3 * Math.max(1, f.tcp_out_per_min)) { v.push('Most connections are opened by other devices to this controller (browsers, dashboards, other systems).'); }
+      }
+      $('#n-verdict').text(v.join(' ')).css({ 'font-size': '14px', 'margin': '8px 0' });
+    } else {
+      $('#n-verdict').text('');
+    }
+    var ud = (x && x.udp_ports) || [], known = { 1900: 'SSDP (device discovery, Sonos, UPnP)', 5353: 'mDNS (device discovery)', 68: 'DHCP', 67: 'DHCP server', 123: 'NTP time', 137: 'NetBIOS', 138: 'NetBIOS', 5355: 'LLMNR', 161: 'SNMP', 53: 'DNS' };
+    var up = '';
+    ud.slice(0, 8).forEach(function (e) { up += '<tr><td>' + e.port + '</td><td class="n">' + e.sockets + '</td><td class="n">' + e.rx_queue + '</td><td class="n ' + (e.drops > 0 ? 'hot' : '') + '">' + e.drops + '</td><td>' + esc(known[e.port] || '') + '</td></tr>'; });
+    $('#udpp tbody').html(up || '<tr><td colspan="5" class="dim">none</td></tr>');
+    $('#n-note').text(f ? 'Measured on this controller only: it sees the traffic that reaches it, not the rest of the network. Broadcast and multicast are counted whether or not the controller wants them.' : 'The network readings are not available on this controller (the kernel files were not readable).');
+
     // 0.5.0: C-Bus network card
     var b = s.cbus || null;
     if (b && b.ok) {
