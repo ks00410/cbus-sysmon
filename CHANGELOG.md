@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.0 (2026-12-30)
+- **System readings** (`libs/cbus_sysmon/extra.lua`): context switches and interrupts per second; storage read and write KB/s, requests per second
+  and % busy per device; network KB/s and packets per second per interface; dirty and write-back memory, slab, mapped; page faults, swap
+  and page-out per second; connections by state (open, closing, stuck); pressure stall where the kernel has it; CPU temperature and clock;
+  and **storage written per controller script** (from `/proc/<pid>/io`), shown on the scripts table. A probe list says which files could be read.
+- **C-Bus network** (`libs/cbus_sysmon/cbusbus.lua`): bus utilisation (recent and average), transmit and receive counters, NACK share, collisions
+  and MAC errors, from the C-Bus interface statistics file the admin's "C-Bus status" view is built on. The file is looked for at the usual
+  paths (`/tmp/cbusstats.txt` first); the page says which one was used, or that none could be read. With no C-Bus network connected, the page
+  says so plainly instead of showing zeros. The C-Bus counterpart of the LogicMachine forum's KNX bus-load script.
+- The one-minute history adds storage writes and bus utilisation.
+- Both libraries are optional: if one cannot be loaded the daemon carries on without it and the page says why. Every reader is guarded, so a
+  missing file gives an empty value, never an error.
+- Tests: `test/test_extra.lua` (25), `test/test_cbusbus.lua` (16), and 11 new end-to-end checks in `test/run_tests.lua` (38 in all).
+
 ## 0.4.0 (2026-12-30)
 - **Fix (affects every controller): processes with an id above 4000 were invisible.** Without `lfs`, the daemon probed `/proc/1..4000`, so on a
   controller that had run for a while every newer process (including every script restarted or triggered) was missed, and the probe cost up to

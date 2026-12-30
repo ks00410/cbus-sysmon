@@ -1,0 +1,130 @@
+{
+ "no_clock": {
+  "name": "MAC: No clock",
+  "value": "0"
+ },
+ "ncc_remote_off_sense": {
+  "value": "0"
+ },
+ "mac_unknown": {
+  "name": "MAC: Unknown",
+  "value": "0"
+ },
+ "cbus_unit_addr": {
+  "name": "Unit address",
+  "value": "9"
+ },
+ "no_ack": {
+  "name": "MAC: Non-acknowledgement",
+  "value": "0"
+ },
+ "app_offline": {
+  "name": "MAC: Application offline",
+  "value": "0"
+ },
+ "cbus_time_transmit_timer": {
+  "name": "Time: Broadcast timer",
+  "value": "0"
+ },
+ "ncc_max_rx_depth": {
+  "name": "NCC: Max Rx queue",
+  "value": "0"
+ },
+ "events": {
+  "name": "Event count",
+  "value": 0
+ },
+ "cbus_time_master": {
+  "name": "Time: NTP status",
+  "value": "Locked"
+ },
+ "link_metrics": {
+  "last_update": "0.000000",
+  "ncc": {
+   "rx_good": "0",
+   "nacked": "0",
+   "rx_checksum": "0",
+   "rx_framing": "0",
+   "success": "0"
+  },
+  "cbus": {
+   "rx_good": "0",
+   "nacked": "0",
+   "rx_checksum": "0",
+   "rx_framing": "0",
+   "success": "0"
+  }
+ },
+ "cbus_metrics": {
+  "tx_dropped": "1",
+  "rx_errors": "2",
+  "tx_attempts": "200",
+  "tx_nack": "12",
+  "tx_success": "190",
+  "last_update": "0.000000",
+  "rx_packets": "900",
+  "total_time": "0",
+  "rx_nack": "0",
+  "tx_pcollisions": "3",
+  "idle_time": "0"
+ },
+ "mac_timeout": {
+  "name": "MAC: Timeout",
+  "value": "0"
+ },
+ "buf_overflow": {
+  "name": "MAC: Buffer overflow",
+  "value": "0"
+ },
+ "avgcbusutilpct": {
+  "name": "Utilisation (Avg %)",
+  "value": "12.5"
+ },
+ "bad_cksum": {
+  "name": "MAC: Bad checksum",
+  "value": "4"
+ },
+ "recentcbusutilpct": {
+  "name": "Utilisation (Recent %)",
+  "value": "31.0"
+ },
+ "offline": {
+  "name": "Offline count",
+  "value": "0"
+ },
+ "ncc_uptime": {
+  "name": "NCC: Uptime",
+  "value": "86400"
+ },
+ "ncc_remote_on_sense": {
+  "value": "0"
+ },
+ "cbus_time_role": {
+  "name": "Time: C-Bus role",
+  "value": "Master"
+ },
+ "cbus_ncc_ver": {
+  "name": "NCC: Firmware version",
+  "value": "1.4.2"
+ },
+ "ncc_max_tx_depth": {
+  "name": "NCC: Max Tx queue",
+  "value": "0"
+ },
+ "state": {
+  "name": "Status",
+  "value": "Online"
+ },
+ "mac_tx_error": {
+  "name": "MAC: Last Tx error",
+  "value": "None"
+ },
+ "overrun": {
+  "name": "Overruns",
+  "value": "4"
+ },
+ "updatetime": {
+  "name": "Last update",
+  "value": 1798595288.177865
+ }
+}

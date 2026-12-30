@@ -1,7 +1,7 @@
 <!doctype html>
 <html>
 <head>
-<!-- cbus-sysmon index.lp VERSION 0.4.0 (2026-12-30): adds the Controller scripts table -->
+<!-- cbus-sysmon index.lp VERSION 0.5.0 (2026-12-30): adds the System and C-Bus network cards and per-script storage writes -->
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>System monitor</title>
@@ -41,8 +41,33 @@
     <div class="tile"><b id="t-fork">-</b><span>new processes per second</span></div>
   </div></section>
   <section class="card">
+    <h2>System: storage, network, kernel</h2>
+    <div class="tiles">
+      <div class="tile"><b id="x-dw">-</b><span>Storage written, KB/s</span></div>
+      <div class="tile"><b id="x-db">-</b><span>Storage busy</span></div>
+      <div class="tile"><b id="x-net">-</b><span>Network in / out, KB/s</span></div>
+      <div class="tile"><b id="x-ctx">-</b><span>Context switches /s</span></div>
+      <div class="tile"><b id="x-dirty">-</b><span>Waiting to be written</span></div>
+      <div class="tile"><b id="x-temp">-</b><span>CPU temperature</span></div>
+      <div class="tile"><b id="x-tcp">-</b><span>Connections: open / closing / stuck</span></div>
+    </div>
+    <p class="dim" id="x-note"></p>
+  </section>
+  <section class="card">
+    <h2>C-Bus network</h2>
+    <div class="warn" id="bus-warn" style="display:none"></div>
+    <div class="tiles" id="bus-tiles">
+      <div class="tile"><b id="b-util">-</b><span>Bus utilisation, recent / average</span></div>
+      <div class="tile"><b id="b-tx">-</b><span>Sent /s (attempts)</span></div>
+      <div class="tile"><b id="b-rx">-</b><span>Received /s</span></div>
+      <div class="tile"><b id="b-err">-</b><span>Errors /min</span></div>
+      <div class="tile"><b id="b-nack">-</b><span>Not acknowledged</span></div>
+    </div>
+    <p class="dim" id="b-note"></p>
+  </section>
+  <section class="card">
     <h2>Controller scripts (each script is its own process; 100 % = one core)</h2>
-    <table id="scr"><thead><tr><th>Kind</th><th class="n">No.</th><th>Script</th><th>PID(s)</th><th class="n">CPU %</th><th class="n">Memory</th><th class="n">Starts, last 5 min</th></tr></thead><tbody></tbody></table>
+    <table id="scr"><thead><tr><th>Kind</th><th class="n">No.</th><th>Script</th><th>PID(s)</th><th class="n">CPU %</th><th class="n">Memory</th><th class="n">Starts, last 5 min</th><th class="n">Writes, KB/s</th></tr></thead><tbody></tbody></table>
     <p class="dim" id="scr-note"></p>
   </section>
   <section class="card">
@@ -69,7 +94,7 @@
   </section>
   <section class="card">
     <h2>Last two hours, one line per minute</h2>
-    <table id="hist"><thead><tr><th>Time</th><th class="n">Load</th><th class="n">CPU %</th><th class="n">New/s</th><th>Busiest process</th><th class="n">Free MB</th></tr></thead><tbody></tbody></table>
+    <table id="hist"><thead><tr><th>Time</th><th class="n">Load</th><th class="n">CPU %</th><th class="n">New/s</th><th>Busiest process</th><th class="n">Free MB</th><th class="n">Writes KB/s</th><th class="n">Bus %</th></tr></thead><tbody></tbody></table>
   </section>
   <p class="dim">cbus-sysmon 0.4.0. Read only. The page reads what the monitor wrote from /proc every 5 seconds; it runs nothing on the controller. Each controller script runs as its own process, so the Controller scripts table can name it; app daemons and other Lua processes are listed by what they run.</p>
 </div>
@@ -98,12 +123,48 @@
     var sr = '';
     (s.scripts || []).forEach(function (e) {
       sr += '<tr><td>' + esc(e.kind) + '</td><td class="n">' + e.num + '</td><td>' + (e.name ? esc(e.name) : '<span class="dim">(name not available)</span>') + '</td><td>' + esc((e.pids || []).join(', ') || 'not running') +
-        '</td><td class="n ' + (e.cpu >= 50 ? 'hot' : '') + '">' + e.cpu + '</td><td class="n">' + (e.procs ? mb(e.rss_kb) : '-') + '</td><td class="n ' + (e.starts >= 30 ? 'hot' : '') + '">' + e.starts + '</td></tr>';
+        '</td><td class="n ' + (e.cpu >= 50 ? 'hot' : '') + '">' + e.cpu + '</td><td class="n">' + (e.procs ? mb(e.rss_kb) : '-') + '</td><td class="n ' + (e.starts >= 30 ? 'hot' : '') + '">' + e.starts + '</td><td class="n">' + (e.write_kbs == null ? '-' : e.write_kbs) + '</td></tr>';
     });
-    $('#scr tbody').html(sr || '<tr><td colspan="7" class="dim">no script processes seen</td></tr>');
+    $('#scr tbody').html(sr || '<tr><td colspan="8" class="dim">no script processes seen</td></tr>');
     var ss = s.scripts_src || {};
     $('#scr-note').text(ss.ok ? ('Names read from ' + ss.path + ' at ' + ss.at + ' (' + ss.count + ' scripts). Starts count new processes the monitor saw, so an event script that runs and ends within one 5 second look can be missed.')
       : ('Script names are not available: ' + (ss.err || 'not read yet') + '. Kind and number still show.'));
+    // 0.5.0: system card
+    var x = s.extra || null, libs = s.libs || {};
+    function sum(o, k) { var t = null; if (o) { Object.keys(o).forEach(function (n) { var v = o[n][k]; if (v != null) { t = (t || 0) + v; } }); } return t; }
+    function max(o, k) { var t = null; if (o) { Object.keys(o).forEach(function (n) { var v = o[n][k]; if (v != null && (t == null || v > t)) { t = v; } }); } return t; }
+    if (x && !x.err) {
+      var dw = sum(x.disk, 'write_kbs'), db = max(x.disk, 'busy_pct'), ni = sum(x.net, 'rx_kbs'), no = sum(x.net, 'tx_kbs');
+      $('#x-dw').text(dw == null ? '-' : Math.round(dw * 10) / 10).toggleClass('hot', dw != null && dw >= 200);
+      $('#x-db').text(db == null ? '-' : db + ' %').toggleClass('hot', db != null && db >= 50);
+      $('#x-net').text(ni == null ? '-' : (Math.round(ni * 10) / 10) + ' / ' + (Math.round(no * 10) / 10));
+      $('#x-ctx').text(x.sys && x.sys.ctxt_per_s != null ? Math.round(x.sys.ctxt_per_s) : '-');
+      $('#x-dirty').text(x.mem && x.mem.dirty_kb != null ? mb((x.mem.dirty_kb || 0) + (x.mem.writeback_kb || 0)) : '-');
+      $('#x-temp').text(x.temp_c != null ? x.temp_c + ' °C' + (x.freq_mhz ? ', ' + x.freq_mhz + ' MHz' : '') : '-');
+      $('#x-tcp').text(x.tcp ? x.tcp.established + ' / ' + x.tcp.time_wait + ' / ' + x.tcp.close_wait : '-');
+      var miss = (x.probes || []).filter(function (p) { return !p.ok; }).map(function (p) { return p.path; });
+      $('#x-note').text((miss.length ? 'Not readable on this controller: ' + miss.join(', ') + '. ' : '') + 'Storage writes are the usual cause of a slow controller with a quiet CPU (logs, trend logs, the project database).');
+    } else {
+      $('#x-note').text(x && x.err ? 'The system readings failed: ' + x.err : 'The system readings are not available: ' + (libs.extra || 'library not loaded') + '.');
+    }
+    // 0.5.0: C-Bus network card
+    var b = s.cbus || null;
+    if (b && b.ok) {
+      $('#b-util').text((b.util_recent_pct == null ? '-' : b.util_recent_pct + ' %') + ' / ' + (b.util_avg_pct == null ? '-' : b.util_avg_pct + ' %'));
+      var rt = b.rates || {};
+      $('#b-tx').text(rt.tx_per_s == null ? '-' : rt.tx_per_s);
+      $('#b-rx').text(rt.rx_per_s == null ? '-' : rt.rx_per_s);
+      $('#b-err').text(rt.errors_per_min == null ? '-' : rt.errors_per_min);
+      $('#b-nack').text(b.tx && b.tx.attempts ? Math.round((b.tx.nack || 0) / b.tx.attempts * 1000) / 10 + ' %' : '-');
+      var bw = b.warnings || [];
+      if (bw.length) { $('#bus-warn').text(bw.join(' ')).show(); } else { $('#bus-warn').hide(); }
+      $('#bus-tiles').toggle(!!b.online);
+      $('#b-note').text('Status: ' + (b.state || '-') + (b.unit_address != null ? ', unit address ' + b.unit_address : '') + (b.ncc && b.ncc.firmware ? ', interface firmware ' + b.ncc.firmware : '') + '. Read from ' + b.path + '.');
+    } else {
+      $('#bus-warn').hide(); $('#bus-tiles').hide();
+      $('#b-note').text(b ? ('C-Bus statistics are not available: ' + b.err + '.') : ('The C-Bus reading is not available: ' + (libs.cbus || 'library not loaded') + '.'));
+    }
+
     var rows = '';
     (s.top || []).forEach(function (p) {
       var w = Math.min(100, p.cpu);
@@ -116,7 +177,7 @@
     $('#mem tbody').html(mrows);
     var h = '';
     (r.hist || []).slice().reverse().forEach(function (e) {
-      h += '<tr><td>' + esc(e.t) + '</td><td class="n">' + (e.load == null ? '-' : e.load) + '</td><td class="n">' + (e.busy == null ? '-' : e.busy) + '</td><td class="n">' + (e.forks == null ? '-' : e.forks) + '</td><td>' + esc(e.top) + '</td><td class="n">' + (e.free_mb == null ? '-' : e.free_mb) + '</td></tr>';
+      h += '<tr><td>' + esc(e.t) + '</td><td class="n">' + (e.load == null ? '-' : e.load) + '</td><td class="n">' + (e.busy == null ? '-' : e.busy) + '</td><td class="n">' + (e.forks == null ? '-' : e.forks) + '</td><td>' + esc(e.top) + '</td><td class="n">' + (e.free_mb == null ? '-' : e.free_mb) + '</td><td class="n">' + (e.disk_w_kbs == null ? '-' : e.disk_w_kbs) + '</td><td class="n">' + (e.bus_pct == null ? '-' : e.bus_pct) + '</td></tr>';
     });
     $('#hist tbody').html(h);
     var wc = '';

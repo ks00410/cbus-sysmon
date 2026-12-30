@@ -1,4 +1,4 @@
-# cbus-sysmon 0.4.0
+# cbus-sysmon 0.5.0
 
 Read-only system monitor app for the Schneider SpaceLogic C-Bus Application Controller (5500AC, 5500NAC) and other LogicMachine controllers. It shows the load, memory and the processes using the most
 CPU and memory, plus a one-line-per-minute history for the last two hours, so an intermittent high load can be traced after the fact.
@@ -46,3 +46,11 @@ Apps page, Install from file, `dist/cbus-sysmon_0.4.0_all.ipk`, tick "Allow to i
   the newest processes with their command lines, and a once-a-second scan for 30 seconds whenever 5 or more start per second, to name
   processes that start and exit between the 5-second samples. A process that lives under a second can still be missed; the count cannot.
 - 0.1.0 (2026-12-29): initial release. First run on a controller: /proc is readable from an app daemon.
+
+## System and C-Bus readings (0.5.0)
+- **System card:** storage written and % busy, network in and out, context switches, memory waiting to be written, CPU temperature, and
+  connections by state. A slow controller with a quiet CPU is usually storage writes (logs, trend logs, the project database): look here first.
+- **C-Bus network card:** bus utilisation, sent and received per second, errors per minute and the share of messages not acknowledged. It reads
+  the C-Bus interface statistics file, which the admin's "C-Bus status" view is built on. If no C-Bus network is connected it says so.
+- **Scripts table:** a "Writes, KB/s" column shows how much each controller script writes to storage.
+

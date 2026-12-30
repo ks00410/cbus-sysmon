@@ -49,8 +49,18 @@ io.open = function(path, mode)
     if file == "cmdline" then return f(pid == 812 and "lua\0/home/apps/store/daemon/my-app/daemon.lua\0" or (pid == 900 and "lua\0/lib/genohm-scada/core/resident.lua\0" or "init\0")) end
   end
   if path:match("^/proc/self/stat") then return f(stat(900, "lua", 20, 500)) end
+  if path == "/proc/diskstats" then return f(string.format(" 179 0 mmcblk0 1200 300 96000 4000 %d 800 %d 90000 0 %d 94000\n", 5000 + t * 50, 400000 + t * 800, 50000 + t * 500)) end
+  if path == "/proc/net/dev" then return f(string.format("  eth0: %d %d 0 0 0 0 0 0 %d %d 0 0 0 0 0 0\n", 1048576 + t * 102400, 1000 + t * 100, 2097152 + t * 51200, 1500 + t * 50)) end
+  if path == "/proc/vmstat" then return f("pgpgin 1000\npgpgout " .. (2000 + t * 250) .. "\npswpin 0\npswpout 0\npgmajfault 50\n") end
+  if path == "/sys/class/thermal/thermal_zone0/temp" then return f("51000\n") end
+  if path == "/tmp/cbusstats.txt" then return f(CBUS_STATS) end
+  local iopid = path:match("^/proc/(%d+)/io$")
+  if iopid and tonumber(iopid) == 948 then return f("rchar: 0\nwchar: 0\nread_bytes: 0\nwrite_bytes: " .. (4096 + t * 20480) .. "\n") end
   return nil, path .. ": No such file or directory"
 end
+-- the 0.5.0 libraries load from the package tree, as the installer would put them under a libs prefix
+package.path = "ipk/data/store/libs/?.lua;" .. package.path
+CBUS_STATS = real_open("test/fixtures/fixture_usage_not_wired.json"):read("*a")   -- the real reply of a controller with no C-Bus network
 -- capture the daemon's first loop: replace socket.sleep to advance time, and stop after two samples
 local samples = 0
 package.preload["socket"] = function() return { gettime = function() return t * 5 end, sleep = function() t = t + 1; samples = samples + 1; if samples > 2 then error("STOP") end end } end
@@ -64,7 +74,23 @@ package.preload["json"] = function()
       local p = {} for k, x in pairs(v) do p[#p+1] = string.format("%q:%s", tostring(k), enc(x)) end table.sort(p) return "{" .. table.concat(p, ",") .. "}"
     elseif ty == "string" then return string.format("%q", v) elseif ty == "nil" then return "null" else return tostring(v) end
   end
-  return { encode = enc, decode = function() return {} end }
+  -- a real decoder is needed for the C-Bus statistics file: borrow the one from the C-Bus test
+  local function decode(s)
+    local i = 1
+    local function ws() i = s:find("%S", i) or #s + 1 end
+    local value
+    local function str() local j = s:find('"', i + 1, true); local v = s:sub(i + 1, j - 1); i = j + 1; return v end
+    function value()
+      ws(); local c = s:sub(i, i)
+      if c == "{" then i = i + 1; local tb = {}; ws(); if s:sub(i, i) == "}" then i = i + 1; return tb end
+        while true do ws(); local k = str(); ws(); i = i + 1; tb[k] = value(); ws(); local d = s:sub(i, i); i = i + 1; if d == "}" then return tb end end
+      elseif c == '"' then return str()
+      else local num = s:match("^-?%d+%.?%d*", i); if num and #num > 0 then i = i + #num; return tonumber(num) end
+        local lit = s:match("^%a+", i) or ""; i = i + #lit; if lit == "true" then return true elseif lit == "false" then return false end return nil end
+    end
+    return value()
+  end
+  return { encode = enc, decode = decode }
 end
 log = function() end
 local ok, err = pcall(dofile, "ipk/data/store/daemon/cbus-sysmon/daemon.lua")
@@ -106,4 +132,18 @@ check(snap:find('"name":"resident 48: Weather station"', 1, true), "busiest-proc
 check(snap:find('"name":"event 56: Event for 0/56/175"', 1, true), "event process label carries the script name")
 check(snap:find('lua (event script monitor)', 1, true), "the parent monitor has its own label, not plain 'lua'")
 check(snap:find('"scripts_src":{"at":', 1, true) and snap:find('"ok":true', 1, true), "name source reported as read ok")
+-- 0.5.0: the extra datapoints and the C-Bus network section
+check(snap:find('"libs":{', 1, true) and snap:find('"extra":"loaded', 1, true) and snap:find('"cbus":"loaded"', 1, true), "both 0.5.0 libraries load from libs/cbus_sysmon")
+check(snap:find('"write_kbs":80', 1, true), "storage: 800 sectors in 5 s = 80 KB/s written")
+check(snap:find('"busy_pct":10', 1, true), "storage: 500 ms busy in 5 s = 10 %")
+check(snap:find('"rx_kbs":20', 1, true), "network: 100 KB in 5 s = 20 KB/s received")
+check(snap:find('"temp_c":51', 1, true), "CPU temperature read")
+check(snap:find('"established":', 1, true), "connections counted by state")
+check(snap:find('"pgout_kbs":50', 1, true), "page-out rate from vmstat")
+local w48 = r48 and r48:match('"write_kbs":([%d%.]+)')
+check(w48 and tonumber(w48) == 4, "resident 48 wrote 20 KB to storage in 5 s = 4 KB/s, shown on its script line: " .. tostring(w48))
+check(snap:find('"cbus":{', 1, true) and snap:find('"state":"Offline"', 1, true), "C-Bus section read from the statistics file")
+check(snap:find('C-Bus is not connected', 1, true), "an unwired controller says plainly that C-Bus is not connected")
+local hist = stored["app:cbus-sysmon:hist"] or ""
+check(hist:find('"disk_w_kbs":', 1, true) and hist:find('"ctxt":', 1, true), "the one-minute history carries storage writes and context switches")
 print(pass .. " passed, 0 failed")

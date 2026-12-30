@@ -1,7 +1,7 @@
 --[[
 ================================================================================
   FILE:    daemon.lua   (package cbus-sysmon, store/daemon/cbus-sysmon/daemon.lua)
-  VERSION: 0.4.0 (2026-12-30)
+  VERSION: 0.5.0 (2026-12-30)
   PURPOSE: Read-only system monitor for the Schneider SpaceLogic C-Bus Application Controller (LogicMachine platform). Every 5 seconds it reads /proc (load average, memory, every process's own
            CPU time and memory) and writes a JSON snapshot to the storage key "app:cbus-sysmon:snap". Every 60 seconds it appends
            the busiest processes to a rolling history (storage key "app:cbus-sysmon:hist", the last 120 minutes).
@@ -17,6 +17,11 @@
            by a small SQLite page reader below; no SQL library and no command). Per script: processes, CPU %, memory, and how many
            processes it started in the last 5 minutes (event scripts run once per trigger).
   CHANGELOG:
+    v0.5.0 (2026-12-30): EXTRA DATAPOINTS AND C-BUS NETWORK HEALTH. libs/cbus_sysmon/extra.lua adds context switches and interrupts, storage
+                         read and write rates and % busy, network rates, write-back memory, page faults and swap, connections by state, pressure
+                         stall, CPU temperature and clock, and storage written per controller script. libs/cbus_sysmon/cbusbus.lua reads the C-Bus
+                         interface statistics (bus utilisation, transmit and receive counters, MAC errors) and says plainly when no C-Bus network is
+                         connected. Both are optional: if a library cannot be loaded the daemon carries on without it and the page says why.
     v0.4.0 (2026-12-30): CPU AND MEMORY PER CONTROLLER SCRIPT. New "scripts" list in the snapshot (kind, number, name, pids, CPU %, RSS,
                          process starts in the last 5 minutes); processes of one script are grouped. Process labels read "resident 48: Weather station".
                          Names are read from the scripting table of the controller's database (guarded: a missing or unreadable file only
@@ -39,6 +44,18 @@ local SAMPLE_S, HIST_S, HIST_KEEP, TOP_N = 5, 60, 120, 12
 pcall(require, "apps")
 local socket = require("socket")
 local okj, json = pcall(require, "json")
+
+-- 0.5.0 libraries (store/libs/cbus_sysmon/). The app installer's library prefix is not documented, so try the usual ones; a missing library
+-- only removes its section from the page.
+local function applib(name)
+    for _, p in ipairs({ "applibs.cbus_sysmon.", "appslib.cbus_sysmon.", "custom.cbus_sysmon.", "cbus_sysmon." }) do
+        local ok, m = pcall(require, p .. name)
+        if ok and type(m) == "table" then return m, p end
+    end
+    return nil
+end
+local extra_mod, extra_prefix = applib("extra")
+local bus_mod = applib("cbusbus")
 
 local function say(msg) if type(log) == "function" then log("CBUS-SYSMON " .. msg) else print("CBUS-SYSMON " .. msg) end end
 
@@ -503,6 +520,18 @@ say("started: /proc readable=" .. tostring(ok_any) .. ", json=" .. tostring(okj)
 if not ok_any then say("WARN: /proc cannot be read from a daemon on this firmware; the status page will say so") end
 
 local prev, prev_cpu, prev_t = read_all(), cpu_total(), socket.gettime()
+local extra_col = extra_mod and extra_mod.new(slurp) or nil
+local function json_decode(s) if okj and json and json.decode then return json.decode(s) end error("no json module") end
+local bus_col = bus_mod and bus_mod.new(slurp, json_decode) or nil
+-- take the first readings now, with the other baselines, so the first snapshot already has rates
+if extra_col then
+    local pids0 = {}
+    for pid, p in pairs(prev.procs) do if p.skind then pids0[#pids0 + 1] = pid end end   -- script processes already running
+    pcall(extra_col.sample, extra_col, pids0, nil)
+end
+if bus_col then pcall(bus_col.sample, bus_col, nil) end
+local libs_src = { extra = extra_mod and ("loaded (" .. tostring(extra_prefix) .. ")") or "not loaded: the library was not found",
+                   cbus = bus_mod and "loaded" or "not loaded: the library was not found" }
 for pid in pairs(prev.procs) do seen_pids[pid] = true end
 track_starts(prev, prev_t, false)
 refresh_names(prev_t, false)
@@ -592,7 +621,7 @@ while true do
                     system = math.floor((cpu.system - prev_cpu.system) / d * 1000 + 0.5) / 10, cores = cpu.cores }
     end
 
-    local snap = { version = "0.4.0", time = os.date("%Y-%m-%d %H:%M:%S"), uptime = (slurp("/proc/uptime") or ""):match("^(%S+)"),
+    local snap = { version = "0.5.0", time = os.date("%Y-%m-%d %H:%M:%S"), uptime = (slurp("/proc/uptime") or ""):match("^(%S+)"),
                    load = loadavg(), mem = meminfo(), cpu = cpu_pct, nproc = #rows, top = top, topmem = topmem,
                    pid_scan = cur.pid_scan, probes = first_probes, ok = ok_any,
                    forks_per_s = fork_rate, running = cpu and cpu.running, blocked = cpu and cpu.blocked, recent = recent,
@@ -604,13 +633,41 @@ while true do
         last_reqs = { list = reqs, err = why, path = path, total = total, at = os.date("%H:%M:%S") }
     end
     snap.web_requests = last_reqs
+
+    -- 0.5.0: extra datapoints and the C-Bus network. Each runs inside pcall: a failure removes its section, never the daemon.
+    snap.libs = libs_src
+    if extra_col then
+        local script_pids, by_pid = {}, {}
+        for _, e in ipairs(scripts) do for _, pid in ipairs(e.pids) do script_pids[#script_pids + 1] = pid; by_pid[pid] = e end end
+        -- read /proc/<pid>/io for every script process this sample; a pid seen for the first time gets its rate on the next sample
+        local okx, x = pcall(extra_col.sample, extra_col, script_pids, dt)
+        if okx and type(x) == "table" then
+            for pid, io_r in pairs(x.procio or {}) do         -- storage written per script, added onto the script lines
+                local e = by_pid[pid]
+                if e and io_r.write_kbs then e.write_kbs = (e.write_kbs or 0) + io_r.write_kbs end
+            end
+            x.procio = nil
+            snap.extra = x
+        else
+            snap.extra = { err = tostring(x) }
+        end
+    end
+    if bus_col then
+        local okb, b = pcall(bus_col.sample, bus_col, dt)
+        snap.cbus = okb and b or { ok = false, err = tostring(b) }
+    end
+
     if okj then put("snap", json.encode(snap)) end
 
     if now >= next_hist then
         next_hist = now + HIST_S
         local best = top[1]
+        local disk_w
+        if snap.extra and snap.extra.disk then disk_w = 0; for _, d in pairs(snap.extra.disk) do disk_w = disk_w + (d.write_kbs or 0) end end
         hist[#hist + 1] = { t = os.date("%H:%M"), load = snap.load and snap.load.l1, busy = cpu_pct and cpu_pct.busy,
-                            top = best and (best.name .. " " .. best.cpu .. "%") or "", forks = fork_rate, free_mb = snap.mem and snap.mem.avail_kb and math.floor(snap.mem.avail_kb / 1024) }
+                            top = best and (best.name .. " " .. best.cpu .. "%") or "", forks = fork_rate, free_mb = snap.mem and snap.mem.avail_kb and math.floor(snap.mem.avail_kb / 1024),
+                            disk_w_kbs = disk_w, ctxt = snap.extra and snap.extra.sys and snap.extra.sys.ctxt_per_s,
+                            bus_pct = snap.cbus and snap.cbus.ok and snap.cbus.util_recent_pct or nil }
         while #hist > HIST_KEEP do table.remove(hist, 1) end
         if okj then put("hist", json.encode(hist)) end
     end
