@@ -1,7 +1,7 @@
 <?
 --[[
-  cbus-sysmon api.lp  VERSION 0.1.0 (2026-12-29)
-  Returns the daemon's snapshot and history as JSON. Read only. Every failure is answered as JSON with an "error" field (never a 500).
+  cbus-sysmon api.lp  VERSION 0.4.0 (2026-12-30)
+  Returns the daemon's snapshot (including snap.scripts, one entry per controller script, and snap.scripts_src, where the names came from) and history as JSON. Read only. Every failure is answered as JSON with an "error" field (never a 500).
 ]]
 local okj, json = pcall(require, "json")
 pcall(require, "apps")

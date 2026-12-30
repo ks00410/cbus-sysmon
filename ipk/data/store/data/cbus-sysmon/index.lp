@@ -1,6 +1,7 @@
 <!doctype html>
 <html>
 <head>
+<!-- cbus-sysmon index.lp VERSION 0.4.0 (2026-12-30): adds the Controller scripts table -->
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>System monitor</title>
@@ -40,6 +41,11 @@
     <div class="tile"><b id="t-fork">-</b><span>new processes per second</span></div>
   </div></section>
   <section class="card">
+    <h2>Controller scripts (each script is its own process; 100 % = one core)</h2>
+    <table id="scr"><thead><tr><th>Kind</th><th class="n">No.</th><th>Script</th><th>PID(s)</th><th class="n">CPU %</th><th class="n">Memory</th><th class="n">Starts, last 5 min</th></tr></thead><tbody></tbody></table>
+    <p class="dim" id="scr-note"></p>
+  </section>
+  <section class="card">
     <h2>Busiest processes (100 % = one core)</h2>
     <table id="top"><thead><tr><th>Process</th><th>PID</th><th class="n">CPU %</th><th></th><th class="n">Memory</th></tr></thead><tbody></tbody></table>
   </section>
@@ -65,7 +71,7 @@
     <h2>Last two hours, one line per minute</h2>
     <table id="hist"><thead><tr><th>Time</th><th class="n">Load</th><th class="n">CPU %</th><th class="n">New/s</th><th>Busiest process</th><th class="n">Free MB</th></tr></thead><tbody></tbody></table>
   </section>
-  <p class="dim">Read only. The page reads what the monitor wrote from /proc every 5 seconds; it runs nothing on the controller. This page cannot name an individual Lua script: scripts that run inside one interpreter process share a line.</p>
+  <p class="dim">cbus-sysmon 0.4.0. Read only. The page reads what the monitor wrote from /proc every 5 seconds; it runs nothing on the controller. Each controller script runs as its own process, so the Controller scripts table can name it; app daemons and other Lua processes are listed by what they run.</p>
 </div>
 <script src="/apps/js/jquery.js.gz"></script>
 <script>
@@ -89,6 +95,15 @@
     $('#t-mem').text(m.avail_kb != null ? mb(m.avail_kb) + ' of ' + mb(m.total_kb) : '-');
     $('#t-proc').text(s.nproc != null ? s.nproc : '-');
     $('#t-fork').text(s.forks_per_s != null ? s.forks_per_s : '-');
+    var sr = '';
+    (s.scripts || []).forEach(function (e) {
+      sr += '<tr><td>' + esc(e.kind) + '</td><td class="n">' + e.num + '</td><td>' + (e.name ? esc(e.name) : '<span class="dim">(name not available)</span>') + '</td><td>' + esc((e.pids || []).join(', ') || 'not running') +
+        '</td><td class="n ' + (e.cpu >= 50 ? 'hot' : '') + '">' + e.cpu + '</td><td class="n">' + (e.procs ? mb(e.rss_kb) : '-') + '</td><td class="n ' + (e.starts >= 30 ? 'hot' : '') + '">' + e.starts + '</td></tr>';
+    });
+    $('#scr tbody').html(sr || '<tr><td colspan="7" class="dim">no script processes seen</td></tr>');
+    var ss = s.scripts_src || {};
+    $('#scr-note').text(ss.ok ? ('Names read from ' + ss.path + ' at ' + ss.at + ' (' + ss.count + ' scripts). Starts count new processes the monitor saw, so an event script that runs and ends within one 5 second look can be missed.')
+      : ('Script names are not available: ' + (ss.err || 'not read yet') + '. Kind and number still show.'));
     var rows = '';
     (s.top || []).forEach(function (p) {
       var w = Math.min(100, p.cpu);

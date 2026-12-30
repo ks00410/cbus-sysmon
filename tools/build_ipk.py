@@ -2,7 +2,7 @@
 # =============================================================================
 # SCRIPT: build_ipk.py
 # VERSION: 1.1.0 (2026-12-29)
-# DESCRIPTION: Builds dist/cbus-sysmon_<version>_all.ipk from ipk/ for the 5500AC2 / LogicMachine app installer.
+# DESCRIPTION: Builds dist/cbus-sysmon_<version>_all.ipk from ipk/ for the Application Controller / LogicMachine app installer.
 #              FORMAT (from the two forum packages, report section 4): the outer file is a GZIP-COMPRESSED TAR holding exactly
 #                  control.tar.gz   (control, and optional postinst / prerm)
 #                  data.tar.gz      (./store/data/<app>/, ./store/daemon/<app>/, ./store/libs/<dir>/)
